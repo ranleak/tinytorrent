@@ -27,6 +27,8 @@ import argparse
 import hashlib
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +36,7 @@ import tarfile
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,7 +76,7 @@ ARTIFACTS = {
         "package": "ziglang",
         "version": "0.17.1",
         "into": "zig",
-        "platform": "manylinux2014_x86_64",
+        # The Linux wheel matching this machine's arch/libc: see linux_wheel().
     },
     "nsis-src": {
         "kind": "git",
@@ -150,15 +153,92 @@ def verify(hashes: dict, key: str, path: Path, allow_update: bool) -> None:
 # ------------------------------------------------------------------ installers
 
 
-def pypi_url(package: str, version: str, match: str | None = None) -> str:
+_WHEEL_ARCH = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+    "i386": "i686",
+    "i686": "i686",
+}
+# Legacy manylinux spellings, and the glibc each one guarantees.
+_MANYLINUX_LEGACY = {"manylinux1": (2, 5), "manylinux2010": (2, 12), "manylinux2014": (2, 17)}
+
+
+def host_arch() -> str | None:
+    return _WHEEL_ARCH.get(platform.machine().lower())
+
+
+def host_glibc() -> tuple[int, int] | None:
+    try:
+        value = os.confstr("CS_GNU_LIBC_VERSION")  # e.g. "glibc 2.36"
+    except (ValueError, OSError):
+        return None
+    parts = value.split()
+    if len(parts) != 2:
+        return None
+    try:
+        major, minor = parts[1].split(".")[:2]
+        return int(major), int(minor)
+    except ValueError:
+        return None
+
+
+def _platform_glibc(tag: str, arch: str) -> tuple[int, int] | None:
+    """glibc baseline a single `<platform>` wheel tag requires, or None."""
+    if tag == f"linux_{arch}":
+        return (2, 0)
+    for prefix, baseline in _MANYLINUX_LEGACY.items():
+        if tag == f"{prefix}_{arch}":
+            return baseline
+    m = re.fullmatch(r"manylinux_(\d+)_(\d+)_" + re.escape(arch), tag)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def linux_wheel(filename: str) -> bool:
+    """True if `filename` is a Linux wheel this machine can actually run.
+
+    Wheel platform tags are a dot-separated list that may carry several
+    aliases (`manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64`),
+    and the glibc baseline moves with the build, so match on the host's
+    architecture and libc rather than on one hardcoded tag.
+    """
+    if not filename.endswith(".whl"):
+        return False
+    arch = host_arch()
+    if arch is None:
+        return False
+    platforms = filename[: -len(".whl")].rsplit("-", 1)[-1]
+    host_libc = host_glibc()
+    for tag in platforms.split("."):
+        baseline = _platform_glibc(tag, arch)
+        if baseline is None:
+            continue
+        if host_libc is None or baseline <= host_libc:
+            return True
+    return False
+
+
+def pypi_url(package: str, version: str, match: str | Callable[[str], bool] | None = None) -> str:
     api = f"https://pypi.org/pypi/{package}/{version}/json"
     req = urllib.request.Request(api, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=60) as resp:
         meta = json.load(resp)
     files = meta.get("urls") or []
-    candidates = [f for f in files if match is None or match in f["filename"]]
+    if callable(match):
+        candidates = [f for f in files if match(f["filename"])]
+        wanted = "the build host"
+    else:
+        candidates = [f for f in files if match is None or match in f["filename"]]
+        wanted = "any distribution" if match is None else repr(match)
     if not candidates:
-        raise SystemExit(f"no distribution of {package}=={version} matching {match!r}")
+        arch = host_arch() or platform.machine()
+        raise SystemExit(
+            f"no distribution of {package}=={version} matching {wanted} "
+            f"(host: {platform.system()} {arch}, glibc {host_glibc()})"
+        )
     # Prefer wheels, then the smallest file, which skips sdist/manylinux dupes.
     candidates.sort(key=lambda f: ("whl" not in f["filename"], f["size"]))
     return candidates[0]["url"]
@@ -240,7 +320,17 @@ def install_tk_win(hashes: dict, refresh: bool) -> None:
     if stage.exists():
         shutil.rmtree(stage)
     safe_extract_tar(tgz, stage)
-    data_zip = next(stage.glob("src*/tkinter_embed/data.zip"))
+    # The sdist unpacks as `tkinter_embed-<version>/src<tag>/tkinter_embed/`,
+    # so the payload sits two levels below the archive root: match it by name
+    # rather than by a fixed prefix.
+    data_zips = sorted(stage.glob("**/tkinter_embed/data.zip"))
+    if not data_zips:
+        found = sorted(p.relative_to(stage).as_posix() for p in stage.glob("**/*.zip"))
+        raise SystemExit(
+            f"no tkinter_embed/data.zip in {spec['package']}=={spec['version']} "
+            f"(archives found: {', '.join(found) or 'none'})"
+        )
+    data_zip = data_zips[0]
     inner = CACHE / "stage-tk-inner"
     if inner.exists():
         shutil.rmtree(inner)
@@ -281,7 +371,7 @@ def install_zig(hashes: dict, refresh: bool) -> None:
     if marker.exists() and not refresh:
         log(f"zig ready at {into}")
         return
-    url = pypi_url(spec["package"], spec["version"], spec["platform"])
+    url = pypi_url(spec["package"], spec["version"], linux_wheel)
     whl = download(url, DOWNLOADS / Path(urllib.parse.urlparse(url).path).name, refresh)
     verify(hashes, "zig", whl, False)
     stage = CACHE / "stage-zig"

@@ -247,8 +247,19 @@ def build_stubs(work: Path) -> None:
     implib = make_import_libs(work)
     config = work.parent / "config"
     config.mkdir(parents=True, exist_ok=True)
-    # Stubs read config.h for the default language table etc.
+    # Stubs read config.h, which includes <nsis-sconf.h>. SCons generates that
+    # header from the feature defines it configured makensis with, so take the
+    # one from this build rather than hand-maintaining a copy of the defines.
     shutil.copy2(NSIS_SRC / "Source" / "exehead" / "config.h", config / "config.h")
+    sconf = sorted(NSIS_SRC.glob("build/*/config/nsis-sconf.h"),
+                   key=lambda p: p.stat().st_mtime)
+    if not sconf:
+        raise SystemExit(
+            "nsis-sconf.h not found: SCons generates it while configuring "
+            "makensis, so build the compiler first (scripts/build_nsis.py "
+            "does this before building stubs)"
+        )
+    shutil.copy2(sconf[-1], config / "nsis-sconf.h")
 
     common = ["bgbg.c", "components.c", "exec.c", "fileform.c",
               "Main.c", "plugin.c", "Ui.c", "util.c"]
