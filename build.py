@@ -129,16 +129,19 @@ def missing_prerequisites(tc: Toolchain) -> list[str]:
 
 def ensure_prerequisites(tc: Toolchain, allow_download: bool) -> None:
     missing = missing_prerequisites(tc)
-    if not missing:
-        return
-    if not allow_download:
-        fail("missing prerequisites: " + ", ".join(missing) + " (rerun without --skip-provision)")
-    log(f"missing: {', '.join(missing)} - provisioning")
-    run([sys.executable, ROOT / "scripts" / "provision.py"])
+    if missing:
+        if not allow_download:
+            fail("missing prerequisites: " + ", ".join(missing) + " (rerun without --skip-provision)")
+        log(f"missing: {', '.join(missing)} - provisioning")
+        run([sys.executable, ROOT / "scripts" / "provision.py"])
+
+    # Check NSIS' cached stub revision on every build. Previously an existing
+    # makensis binary bypassed build_nsis.py entirely, leaving old, broken
+    # stdcall import libraries in place even after the linker fix.
     run([sys.executable, ROOT / "scripts" / "build_nsis.py"])
     still = missing_prerequisites(tc)
     if still:
-        fail("provisioning did not produce: " + ", ".join(still))
+        fail("prerequisites still missing after setup: " + ", ".join(still))
 
 
 def build_winunwind(tc: Toolchain, env: dict) -> None:

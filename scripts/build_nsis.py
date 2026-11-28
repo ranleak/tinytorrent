@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,11 @@ NSIS_SRC = TOOLCHAIN / "nsis-src"
 ZIG_BIN = TOOLCHAIN / "zig" / "zig"
 
 STUBS = ["lzma", "bzip2", "zlib"]
+# Bump this when the stub link/import-library recipe changes. The state file
+# invalidates stale compiler-cache stubs so builds do not silently keep using
+# a broken installer stub after a toolchain fix.
+STUB_BUILD_REVISION = "2"
+STUB_BUILD_STATE = OUT / "stub-build-revision"
 # (compressor, unicode) pairs. NSIS also wants "<name>_solid" variants: they
 # are the same stub source built with NSIS_COMPRESS_WHOLE.
 STUB_TARGETS = [(s, u) for s in STUBS for u in (False, True)]
@@ -164,46 +170,58 @@ def build_makensis() -> Path:
 def make_import_libs(work: Path) -> Path:
     """Generate the Win32 import libraries the NSIS stubs link against.
 
-    Zig ships mingw-w64's `*.def` templates but not the import archives (its
-    driver normally builds them inside its own cache). We turn the templates
-    into `lld-link /implib` archives ourselves, which keeps the build free of
-    an external toolchain and reproducible from the pinned Zig version.
-
-    The stubs are 32-bit (NSIS installers are x86 Win32 programs, with x86
-    resources), so every stdcall-decorated export needs the `_name@N` spelling
-    an i386 compiler generates.
+    Zig ships mingw-w64's x86 `.def` files but not the import archives. Use
+    Zig's `dlltool` to build them: for stdcall exports, `-k` keeps the COFF
+    symbol decorated for the linker (for example `_AdjustTokenPrivileges@24`)
+    while removing that decoration from the name looked up in the Windows DLL
+    (`AdjustTokenPrivileges`). Feeding the decorated name directly to
+    `lld-link /def` made the installer import an entry point Windows does not
+    export, which caused an Entry Point Not Found dialog before setup opened.
     """
     libdir = work / "implib32"
     libs = ["advapi32", "shell32", "ole32", "comdlg32", "comctl32", "user32", "gdi32", "kernel32"]
-    if all((libdir / (n + ".lib")).exists() for n in libs) and (libdir / "uuid.lib").exists():
-        return libdir
     libdir.mkdir(parents=True, exist_ok=True)
     mingw = ZIG_BIN.parent / "lib" / "libc" / "mingw"
     defs = mingw / "lib32"
 
+    # Recreate the archives on every stub rebuild. This also invalidates bad
+    # import libraries left behind by earlier versions of this script.
+    for name in libs + ["uuid"]:
+        (libdir / f"{name}.lib").unlink(missing_ok=True)
+
     for name in libs:
         src = defs / f"{name}.def"
         if not src.exists():
-            src = mingw / "lib-common" / f"{name}.def.in"
-        out_def = libdir / f"{name}.def"
-        with open(src, encoding="utf-8", errors="replace") as fh, open(out_def, "w") as out:
-            for line in fh:
-                # i386 PE convention: __stdcall symbols carry a leading
-                # underscore and an `@bytes` suffix. The .def files list them
-                # undecorated, so decorate before handing them to lld.
-                stripped = line.strip()
-                if stripped and not stripped.startswith(";") and "@" in stripped:
-                    symbol, _, count = stripped.partition("@")
-                    if symbol and count.isdigit() and symbol[0].isalpha():
-                        out.write(f"_{symbol}@{count}\n")
-                        continue
-                out.write(line)
+            raise SystemExit(
+                f"missing x86 import definition {src}; the generic lib-common "
+                "definitions do not carry the stdcall decoration needed by "
+                "the 32-bit NSIS stubs"
+            )
         run([
-            str(ZIG_BIN), "lld-link",
-            f"-def:{out_def}",
-            f"-implib:{libdir / (name + '.lib')}",
-            "-machine:x86", "-dll", "-noentry",
+            str(ZIG_BIN), "dlltool", "-m", "i386", "-k",
+            "-d", str(src), "-l", str(libdir / f"{name}.lib"),
         ])
+
+    # Regression guard: ensure the import library requests the undecorated
+    # Windows export, not the `_AdjustTokenPrivileges@24` COFF symbol name.
+    advapi = subprocess.run(
+        [str(ZIG_BIN), "objdump", "--exports", str(libdir / "advapi32.lib")],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    expected = re.compile(
+        r"symbol name\s*\|\s*_AdjustTokenPrivileges@24\s*\n"
+        r"\s*import name\s*\|\s*AdjustTokenPrivileges\s*\n"
+        r"\s*dll\s*\|\s*ADVAPI32\.dll",
+        re.IGNORECASE,
+    )
+    if not expected.search(advapi):
+        raise SystemExit(
+            "invalid x86 ADVAPI32 import library: expected "
+            "_AdjustTokenPrivileges@24 to resolve to AdjustTokenPrivileges "
+            "in ADVAPI32.dll"
+        )
 
     # `uuid` is static-only in mingw: the GUIDs live in libsrc/*.c. Compile the
     # ones the stubs need (shell links) into an archive.
@@ -463,15 +481,30 @@ def main(argv: list[str]) -> int:
     stubs_dir = prefix / "share" / "nsis" / "Stubs"
     wanted = [f"{n}{'_solid' if solid else ''}-x86-{'unicode' if u else 'ansi'}" for n, solid, u in STUB_BUILDS]
     wanted.append("uninst")
-    if all((stubs_dir / w).exists() for w in wanted):
-        log("stubs already present")
+    try:
+        current_revision = STUB_BUILD_STATE.read_text().strip() == STUB_BUILD_REVISION
+    except OSError:
+        current_revision = False
+    if current_revision and all((stubs_dir / w).exists() for w in wanted):
+        log("stubs already present at the current build revision")
         return 0
+
+    # Do not leave a stale success marker if an update is interrupted. The
+    # next invocation will then rebuild rather than accept a partial set.
+    STUB_BUILD_STATE.unlink(missing_ok=True)
     try:
         build_stubs(CACHE / "nsis-work" / "stubs")
     except subprocess.CalledProcessError as exc:
         if not args.keep_going:
             raise
         log(f"stub build failed ({exc}); makensis can still use prebuilt stubs")
+        return 0
+
+    missing = [name for name in wanted if not (stubs_dir / name).exists()]
+    if missing:
+        raise SystemExit("stub build did not produce: " + ", ".join(missing))
+    STUB_BUILD_STATE.parent.mkdir(parents=True, exist_ok=True)
+    STUB_BUILD_STATE.write_text(STUB_BUILD_REVISION + "\n", encoding="ascii")
     return 0
 
 
