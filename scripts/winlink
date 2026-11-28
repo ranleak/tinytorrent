@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Rust -> Zig linker shim for x86_64-pc-windows-gnu.
+
+Cargo invokes the configured `linker` with `cc`-style arguments. Zig ships a
+complete toolchain for this target (mingw-w64 headers/libs + lld + crt2.o) but
+no libgcc, so we translate the invocation:
+
+  * drop `-l` entries for libs Zig removes (gcc, msvcrt, mingw32, ...) and let
+    Zig add its own
+  * append the `_Unwind_*` shim archive (scripts/libwinunwind.a)
+  * hand the rest to `zig cc -target x86_64-pc-windows-gnu`
+"""
+import os
+import sys
+
+DROP_SWITCHES = {"-fno-use-linker-plugin", "-nodefaultlibs", "-Wl,-Bstatic", "-Wl,-Bdynamic"}
+DROP_LIBS = {"gcc", "gcc_eh", "msvcrt", "mingwex", "mingw32", "pthread", ":libpthread.a"}
+
+args = []
+argv = sys.argv[1:]
+i = 0
+while i < len(argv):
+    a = argv[i]
+    if a in DROP_SWITCHES:
+        i += 1
+        continue
+    if a == "-l" and i + 1 < len(argv):
+        if argv[i + 1] not in DROP_LIBS:
+            args += [a, argv[i + 1]]
+        i += 2
+        continue
+    if a.startswith("-l") and a[2:] in DROP_LIBS:
+        i += 1
+        continue
+    if a.startswith("-Wl,") and a.endswith(".def"):
+        # Rust passes a .def of exported symbols for cdylib targets; lld-link
+        # is not asked to consume it, and the DLL exports the C ABI by name.
+        i += 1
+        continue
+    args.append(a)
+    i += 1
+
+here = os.path.dirname(os.path.abspath(__file__))
+zig = os.environ.get("ZIG") or os.path.expanduser("~/zig/zig")
+
+
+def unwinder_shim():
+    """Build (once) and return the archive carrying the `_Unwind_*` stubs."""
+    cache = os.environ.get("TT_CACHE") or os.path.join(
+        os.path.dirname(here), ".tt-cache")
+    out = os.path.join(cache, "winunwind")
+    os.makedirs(out, exist_ok=True)
+    archive = os.path.join(out, "libwinunwind.a")
+    obj = os.path.join(out, "winunwind.o")
+    src = os.path.join(here, "winunwind.c")
+    try:
+        if os.path.getmtime(archive) < os.path.getmtime(src):
+            raise FileNotFoundError
+    except OSError:
+        for cmd in (
+            [zig, "cc", "-target", "x86_64-windows-gnu", "-O2", "-c", src,
+             "-o", obj],
+            [zig, "ar", "rcs", archive, obj],
+        ):
+            if os.spawnv(os.P_WAIT, cmd[0], cmd) != 0:
+                return None
+    return archive
+
+
+shim = unwinder_shim()
+argv = [zig, "cc", "-target", "x86_64-windows-gnu"] + args
+if shim:
+    argv.append(shim)
+os.execv(zig, argv)

@@ -1,0 +1,7 @@
+# Build caches and outputs (scripts/provision.py repopulates .tt-cache/)
+.tt-cache/
+build/
+dist/
+__pycache__/
+*.pyc
+engine/target/
