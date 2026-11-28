@@ -1,0 +1,31 @@
+// Windows resources for tinytorrent.exe: the application icon and the version
+// block Explorer shows. Compiled by `zig rc` from engine/build.rs.
+#include <winver.h>
+
+1 ICON "tinytorrent.ico"
+
+1 VERSIONINFO
+FILEVERSION     1,0,0,0
+PRODUCTVERSION  1,0,0,0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "TinyTorrent"
+            VALUE "FileDescription",  "TinyTorrent"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "tinytorrent"
+            VALUE "LegalCopyright",   "MIT licensed"
+            VALUE "OriginalFilename", "tinytorrent.exe"
+            VALUE "ProductName",      "TinyTorrent"
+            VALUE "ProductVersion",   "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

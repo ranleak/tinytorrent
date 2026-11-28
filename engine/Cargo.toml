@@ -1,0 +1,42 @@
+[package]
+name = "tinytorrent-engine"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.75"
+description = "TinyTorrent download engine: a tiny, fast, dependency-free BitTorrent core"
+license = "MIT"
+publish = false
+
+[lib]
+name = "tinytorrent_engine"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+incremental = false
+overflow-checks = false
+
+[profile.dev]
+panic = "abort"
+
+[dependencies]
+
+# The installer's GUI launcher: a ~10 KiB Windows binary with no dependencies.
+[[bin]]
+name = "tinytorrent"
+path = "src/bin/launcher.rs"
+required-features = ["launcher"]
+
+[features]
+launcher = []
+
+# The launcher only spawns a process and waits, so trade speed for bytes: it is
+# ~80 KiB smaller than the release profile and starts just as fast.
+[profile.launcher]
+inherits = "release"
+opt-level = "z"

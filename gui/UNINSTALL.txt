@@ -1,0 +1,38 @@
+TinyTorrent
+===========
+
+Uninstalling
+------------
+
+Use Settings > Apps (or Apps & features) and choose "Uninstall" next to
+TinyTorrent, or run the uninstaller that ships beside the program:
+
+    %LOCALAPPDATA%\Programs\TinyTorrent\Uninstall.exe
+
+The uninstaller removes the program files, the Start Menu shortcut and, if you
+leave the box ticked, your settings.
+
+Downloads are never deleted.
+
+Settings and resume data
+------------------------
+
+    %APPDATA%\TinyTorrent
+
+That folder holds window settings and the resume data that lets TinyTorrent
+verify finished pieces instead of re-downloading them. Delete it to reset the
+application to a first-run state.
+
+What gets installed
+-------------------
+
+    tinytorrent.exe             the tiny native launcher (Start Menu target)
+    tinytorrent_engine.dll      the Rust download engine
+    app\app.py                  the Python GUI
+    python\                     a private CPython + Tcl/Tk runtime
+    Uninstall.exe               this uninstaller
+    licenses\                   MIT, Python and Tcl/Tk licence texts
+
+TinyTorrent does not install services, drivers, scheduled tasks or shell
+extensions, and it does not touch the registry outside the usual Windows
+"Programs and Features" entries.
