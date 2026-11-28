@@ -51,7 +51,12 @@ tests/           payload + GUI checks that run on the build machine
 3. **NSIS itself is built from source**: `makensis` for the host, and all
    twelve installer stubs (`lzma`, `bzip2`, `zlib` × solid × unicode) as
    Windows PE files, cross-compiled with Zig and linked against import
-   libraries generated from `lld`.
+   libraries generated from `lld`. The stubs are built for
+   `x86-windows-gnu` and linked `-fixed`: a 64-bit target asked for 32-bit
+   output with `-m32` mis-encodes every memory operand, and a stub with base
+   relocations is torn apart when `makensis` resizes `.ndata`. Both end as an
+   installer that crashes before its first window, so `scripts/pecheck.py`
+   checks each stub and the finished installer for them.
 4. **The installer** is compiled by that `makensis`, so the whole pipeline from
    `cargo build` to `.exe` runs on the developer's Linux box.
 
@@ -100,9 +105,11 @@ TT_PEER=127.0.0.1:6881 tt-cli download big.torrent /tmp/dl
 cd engine && cargo test        # 23 unit tests: bencode, SHA-1, protocol, ...
 python3 tests/smoke_gui.py     # GUI logic + the ctypes ABI to the engine
 python3 tests/check_payload.py build/app   # the payload would start on Windows
+python3 tests/check_installer.py           # the installer itself would start
 ```
 
-`build.py` runs the last one automatically after staging.
+`build.py` runs the last two automatically: `check_payload.py` after staging
+and `check_installer.py` on the `.exe` it just produced.
 
 ## Licence
 

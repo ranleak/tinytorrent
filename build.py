@@ -445,6 +445,9 @@ def build_installer(tc: Toolchain, version: str) -> Path:
         cmd.append(f"-DICON_FILE={icon}")
     run([*cmd, ROOT / "installer" / "tinytorrent.nsi"], env=env)
     log(f"installer: {out.name} ({out.stat().st_size / (1024 * 1024):.2f} MiB)")
+    # The stub is cross-linked here, and a stub that crashes on launch looks
+    # exactly like a working one on Linux. Check the image before shipping it.
+    run([sys.executable, ROOT / "tests" / "check_installer.py", out])
     return out
 
 
