@@ -11,6 +11,7 @@
 #![cfg(windows)]
 
 use std::env;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -71,6 +72,28 @@ fn first_file(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|p| p.is_file()).cloned()
 }
 
+/// Where pythonw's stderr goes, so a startup failure leaves a traceback
+/// instead of vanishing. Prefers `%LOCALAPPDATA%\TinyTorrent\error.log`
+/// (per-user, survives reinstalls of the payload); falls back to a log
+/// next to the launcher. `None` means "discard", the old behaviour.
+fn error_log(here: &Path) -> Option<PathBuf> {
+    if let Some(base) = env::var_os("LOCALAPPDATA") {
+        let dir = PathBuf::from(base).join("TinyTorrent");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let path = dir.join("error.log");
+            if File::create(&path).is_ok() {
+                return Some(path);
+            }
+        }
+    }
+    let path = here.join("tinytorrent-error.log");
+    if File::create(&path).is_ok() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 fn main() {
     // Single-instance guard: the mutex lives as long as the process does.
     let mutex = wide("TinyTorrent.SingleInstance");
@@ -107,13 +130,27 @@ fn main() {
         }
     };
     let home = pythonw.parent().unwrap_or(&here).to_path_buf();
+    let log = error_log(&here);
 
     let mut cmd = Command::new(&pythonw);
     cmd.arg(&script)
         .current_dir(&home)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::null());
+    match &log {
+        // Keep the file open in the child; pythonw's tracebacks land here.
+        Some(path) => match File::create(path) {
+            Ok(f) => {
+                cmd.stderr(f);
+            }
+            Err(_) => {
+                cmd.stderr(Stdio::null());
+            }
+        },
+        None => {
+            cmd.stderr(Stdio::null());
+        }
+    }
     for arg in env::args_os().skip(1) {
         cmd.arg(arg);
     }
@@ -128,7 +165,24 @@ fn main() {
 
     let result = cmd.spawn().and_then(|mut child| child.wait());
     match result {
-        Ok(_) => {}
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            let code = status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "crashed".to_string());
+            let where_log = log
+                .as_ref()
+                .map(|p| format!("\n\nDetails were written to:\n{}", p.display()))
+                .unwrap_or_default();
+            message(
+                "TinyTorrent",
+                &format!(
+                    "TinyTorrent failed to start (exit code {}).{}",
+                    code, where_log
+                ),
+            );
+        }
         Err(e) => message(
             "TinyTorrent",
             &format!("Could not start the TinyTorrent GUI:\n{}", e),
