@@ -604,18 +604,57 @@ ICON_PNG_BASE64 = (
 )
 
 
+def _show_startup_error(title: str, body: str) -> None:
+    """Show a startup failure without needing a Tk root.
+
+    `messagebox` needs a working Tk interpreter, which is exactly what
+    failed when `Tk()` raises. Fall back to the Win32 dialog so the user
+    sees something instead of a silent exit (pythonw has no console).
+    """
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, body, title, 0x10)  # MB_ICONERROR
+        return
+    except Exception:
+        pass
+    try:
+        messagebox.showerror(title, body)
+    except Exception:
+        pass
+
+
 def main() -> int:
     import sys
+    import traceback
 
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except Exception as exc:  # pragma: no cover - needs a broken Tcl/Tk
+        traceback.print_exc()
+        _show_startup_error(
+            "TinyTorrent",
+            f"Could not start the TinyTorrent window:\n{exc}\n\n"
+            "The bundled Tcl/Tk runtime may be incomplete. "
+            "Try reinstalling TinyTorrent.",
+        )
+        return 1
     try:
         engine = EngineBridge()
     except Exception as exc:  # pragma: no cover
         messagebox.showerror("TinyTorrent", f"Could not start the engine:\n{exc}")
         return 1
     initial = [a for a in sys.argv[1:] if not a.startswith("-")]
-    TinyTorrentApp(root, engine, initial)
-    root.mainloop()
+    try:
+        TinyTorrentApp(root, engine, initial)
+        root.mainloop()
+    except Exception as exc:  # pragma: no cover
+        traceback.print_exc()
+        try:
+            messagebox.showerror("TinyTorrent", f"TinyTorrent failed:\n{exc}")
+        except Exception:
+            _show_startup_error("TinyTorrent", f"TinyTorrent failed:\n{exc}")
+        return 1
     return 0
 
 

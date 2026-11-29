@@ -341,10 +341,11 @@ def install_tk_win(hashes: dict, refresh: bool) -> None:
     if into.exists():
         shutil.rmtree(into)
     into.mkdir(parents=True, exist_ok=True)
-    # Only what a GUI needs: the two DLLs, _tkinter, the Tcl/Tk script
-    # libraries and the Python `tkinter` package. Skip MSVC import libs,
-    # symbols, debug builds and the optional itcl/tdbc/sqlite extensions.
-    for name in ("tcl86t.dll", "tk86t.dll", "_tkinter.pyd"):
+    # Only what a GUI needs: the two DLLs, zlib (tcl86t.dll imports it),
+    # _tkinter, the Tcl/Tk script libraries and the Python `tkinter`
+    # package. Skip MSVC import libs, symbols, debug builds and the
+    # optional itcl/tdbc/sqlite extensions.
+    for name in ("tcl86t.dll", "tk86t.dll", "zlib.dll", "_tkinter.pyd"):
         shutil.copy2(base / name, into / name)
     shutil.copytree(base / "tkinter", into / "tkinter")
     for junk in ("demos", "images", "msgs"):
